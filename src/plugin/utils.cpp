@@ -18,6 +18,11 @@ namespace std {
     using ::snwprintf;
 }
 #else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -747,6 +752,77 @@ void openUserFilesDir()
     pthread_attr_setdetachstate(&attr, 1);
     pthread_create(&thread, &attr, _openUserFilesDir, nullptr);
     pthread_attr_destroy(&attr);
+}
+
+// -----------------------------------------------------------------------------------------------------------
+
+bool isPortListening(const uint port)
+{
+   #ifdef _WIN32
+    static const bool wsaInitialized = [] {
+        WSADATA wsaData;
+        return WSAStartup(MAKEWORD(2, 2), &wsaData) == 0;
+    }();
+
+    if (! wsaInitialized)
+        return true;
+
+    const SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET)
+        return true;
+
+    u_long nonBlocking = 1;
+    ioctlsocket(fd, FIONBIO, &nonBlocking);
+   #else
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return true;
+
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+   #endif
+
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    bool listening = false;
+
+    if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0)
+    {
+        listening = true;
+    }
+    else
+    {
+        // in progress: wait a little for the answer (a refused connection on Windows only shows up after
+        // its retries, ~2 s; the caller simply asks again later)
+        fd_set wfds, efds;
+        FD_ZERO(&wfds);
+        FD_ZERO(&efds);
+        FD_SET(fd, &wfds);
+        FD_SET(fd, &efds);
+        timeval tv = { 0, 100000 };
+
+        if (select(static_cast<int>(fd + 1), nullptr, &wfds, &efds, &tv) > 0 && FD_ISSET(fd, &wfds))
+        {
+            int err = 0;
+           #ifdef _WIN32
+            int len = sizeof(err);
+           #else
+            socklen_t len = sizeof(err);
+           #endif
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+            listening = err == 0;
+        }
+    }
+
+   #ifdef _WIN32
+    closesocket(fd);
+   #else
+    close(fd);
+   #endif
+
+    return listening;
 }
 
 // -----------------------------------------------------------------------------------------------------------

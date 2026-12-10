@@ -25,6 +25,11 @@ void set_envp_value(char** envp, const char* const fullvalue);
 void set_envp_value(char** envp, const char* const key, const char* const value);
 #endif
 
+/* Whether something accepts TCP connections on 127.0.0.1:port (waits at most 100 ms).
+ * Returns true when it cannot check, so callers never wait forever because of it.
+ */
+bool isPortListening(uint port);
+
 /* Open a web browser with the mod-ui URL as address.
  */
 void openWebGui(uint port);
