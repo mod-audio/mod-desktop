@@ -47,7 +47,7 @@ LINK_FLAGS += -pthread
 ifeq ($(MACOS),true)
 LINK_FLAGS += -framework CoreFoundation -framework IOKit
 else ifeq ($(WINDOWS),true)
-LINK_FLAGS += -lole32 -luuid -lwinmm
+LINK_FLAGS += -lole32 -luuid -lwinmm -lws2_32
 else
 LINK_FLAGS += -ldl -lrt
 endif

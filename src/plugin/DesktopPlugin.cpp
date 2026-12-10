@@ -126,10 +126,30 @@ class ResampledPlugin : public LatentPlugin<numLatentFrames>
     AudioRingBuffer audioBufferOut;
     uint numSamplesUntilProcessing;
 
+    // MIDI from the host, short messages only (what the jackd shm driver carries), queued with their position
+    // in target-rate frames counted from activate(), and handed out per latent block
+    static constexpr const uint32_t kMaxQueuedMidiEvents = 511;
+    struct QueuedMidiEvent {
+        uint64_t frame;
+        uint8_t data[4];
+    } midiQueue[kMaxQueuedMidiEvents];
+    uint32_t midiQueueCount;
+    uint64_t targetFramesIn;    // target-rate frames given to the latent buffer so far
+    uint64_t targetFramesBlock; // first target-rate frame of the next latent block
+
 protected:
+    // MIDI events of the latent block being processed, valid during resampledRun()
+    uint16_t blockMidiEventCount;
+    uint16_t blockMidiFrames[kMaxQueuedMidiEvents];
+    uint8_t blockMidiData[kMaxQueuedMidiEvents * 4];
+
     ResampledPlugin(uint32_t parameterCount, uint32_t programCount, uint32_t stateCount)
         : LatentPlugin<numLatentFrames>(parameterCount, programCount, stateCount),
-          numSamplesUntilProcessing(0)
+          numSamplesUntilProcessing(0),
+          midiQueueCount(0),
+          targetFramesIn(0),
+          targetFramesBlock(0),
+          blockMidiEventCount(0)
     {
         for (uint32_t i = 0; i < DISTRHO_PLUGIN_NUM_OUTPUTS; ++i)
             resampledBufferOut[i] = new float[numLatentFrames];
@@ -166,6 +186,10 @@ protected:
                                   : kAudioBufferSize;
 
         LatentPlugin<numLatentFrames>::setLatency(numSamplesUntilProcessing);
+
+        midiQueueCount = 0;
+        targetFramesIn = targetFramesBlock = 0;
+        blockMidiEventCount = 0;
     }
 
     void run(const float** const inputs,
@@ -200,6 +224,8 @@ protected:
         resamplerToTarget->inp_data = inputs2;
         resamplerToTarget->out_data = resampledTmpBufferIn;
 
+        uint32_t midiEventIndex = 0;
+
         for (uint32_t offset = 0; offset != frames;)
         {
             const uint32_t framesCycle = std::min(numLatentFrames, frames - offset);
@@ -219,6 +245,22 @@ protected:
             DISTRHO_SAFE_ASSERT(numProcessedFrames != 0);
             DISTRHO_SAFE_ASSERT(resamplerToTarget->inp_count == 0);
 
+            // queue this cycle's MIDI events at their target-rate position, before preRun() hands out blocks
+            for (; midiEventIndex < midiEventCount && midiEvents[midiEventIndex].frame < offset + framesCycle; ++midiEventIndex)
+            {
+                const MidiEvent& midiEvent(midiEvents[midiEventIndex]);
+
+                if (midiEvent.size == 0 || midiEvent.size > 4 || midiQueueCount == kMaxQueuedMidiEvents)
+                    continue;
+
+                const uint32_t frameInCycle = midiEvent.frame > offset ? midiEvent.frame - offset : 0;
+
+                QueuedMidiEvent& queued(midiQueue[midiQueueCount++]);
+                queued.frame = targetFramesIn + static_cast<uint64_t>(frameInCycle) * numProcessedFrames / framesCycle;
+                std::memset(queued.data, 0, sizeof(queued.data));
+                std::memcpy(queued.data, midiEvent.data, midiEvent.size);
+            }
+
             if (numProcessedFrames != 0)
             {
                 if (const uint32_t mutedFrames = LatentPlugin<numLatentFrames>::preRun(resampledTmpBufferIn, numProcessedFrames))
@@ -228,6 +270,8 @@ protected:
                         std::memset(outputs[i], 0, mutedFrames * sizeof(float));
                     #endif
                 }
+
+                targetFramesIn += numProcessedFrames;
             }
 
             offset += framesCycle;
@@ -269,6 +313,29 @@ protected:
 
     void latentRun(float** const latentBuffer) override
     {
+        // the MIDI events that fall into this block, with their frame inside it
+        const uint64_t blockEnd = targetFramesBlock + numLatentFrames;
+        uint32_t taken = 0;
+        blockMidiEventCount = 0;
+
+        for (; taken < midiQueueCount && midiQueue[taken].frame < blockEnd; ++taken)
+        {
+            const QueuedMidiEvent& queued(midiQueue[taken]);
+            blockMidiFrames[blockMidiEventCount] = queued.frame > targetFramesBlock
+                                                 ? static_cast<uint16_t>(queued.frame - targetFramesBlock)
+                                                 : 0;
+            std::memcpy(blockMidiData + blockMidiEventCount * 4, queued.data, 4);
+            ++blockMidiEventCount;
+        }
+
+        if (taken != 0)
+        {
+            midiQueueCount -= taken;
+            std::memmove(midiQueue, midiQueue + taken, midiQueueCount * sizeof(QueuedMidiEvent));
+        }
+
+        targetFramesBlock = blockEnd;
+
         resampledRun(latentBuffer, resampledBufferOut);
 
         const uint32_t out_count = numLatentFrames * kMaxSampleRateFactor;
@@ -340,6 +407,7 @@ class DesktopPlugin : public ResampledPlugin<kAudioBufferSize, kAudioSampleRate>
     bool startingModUI = false;
     std::atomic<bool> processing { false };
     bool shouldStartRunner = true;
+    uint waitingForModUI = 0;
     float parameters[kParameterCount] = {};
 //     float* tempBuffers[2] = {};
 //     uint numSamplesInTempBuffers = 0;
@@ -546,6 +614,17 @@ protected:
         {
             d_stderr("MOD Desktop: Runner setup ok");
             startingModUI = false;
+            waitingForModUI = 0;
+        }
+
+        // the UI opens its web view as soon as it gets the port, so only tell it once mod-ui accepts connections
+        // (it takes a few seconds after start); give up waiting after 60 s and let the UI try anyway
+        if (d_isNotEqual(parameters[kParameterBasePortNumber], static_cast<float>(portBaseNum)))
+        {
+            if (! isPortListening(kPortNumOffset + portBaseNum * 3 + 2) && ++waitingForModUI < 120)
+                return true;
+
+            d_stderr("MOD Desktop: mod-ui %s", waitingForModUI < 120 ? "ready" : "not answering after 60 s");
         }
 
         parameters[kParameterBasePortNumber] = portBaseNum;
@@ -766,8 +845,11 @@ protected:
         std::memcpy(shm.data->audio, inBuffer[0], kAudioBufferSize * sizeof(float));
         std::memcpy(shm.data->audio + kAudioBufferSize, inBuffer[1], kAudioBufferSize * sizeof(float));
 
-        // TODO
-        // shm.data->midiEventCount = shmMidiEventCount;
+        // MIDI from the host for this block; the jackd driver puts it on system:midi_capture_1
+        // (and overwrites midiEventCount with the playback events after processing)
+        shm.data->midiEventCount = blockMidiEventCount;
+        std::memcpy(shm.data->midiFrames, blockMidiFrames, sizeof(uint16_t) * blockMidiEventCount);
+        std::memcpy(shm.data->midiData, blockMidiData, 4 * blockMidiEventCount);
 
         if (! shm.process())
         {
