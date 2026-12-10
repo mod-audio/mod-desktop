@@ -113,6 +113,71 @@ index 0000000..4bb78db
 +         if (__ulock_wait(operation, fFutex, 0, usec) != 0)
 +             if (errno != EAGAIN && errno != EINTR)
 +                 return false;
+diff --git a/patches/jack2/jack2-mod-desktop-midi-event-size.patch b/patches/jack2/jack2-mod-desktop-midi-event-size.patch
+new file mode 100644
+index 0000000..e681542
+--- /dev/null
++++ b/patches/jack2/jack2-mod-desktop-midi-event-size.patch
+@@ -0,0 +1,59 @@
++--- a/common/JackModDesktopDriver.cpp	2026-12-08 10:19:09.982573933 +0100
+++++ b/common/JackModDesktopDriver.cpp	2026-12-08 10:19:10.286583698 +0100
++@@ -411,6 +411,36 @@
++         return JackAudioDriver::Stop();
++     }
++ 
+++    // length of a short MIDI message from its status byte, 0 for anything not to pass on (data byte, sysex)
+++    static uint8_t midiMessageSize(const uint8_t status)
+++    {
+++        if (status < 0x80)
+++            return 0;
+++
+++        switch (status & 0xF0)
+++        {
+++        case 0xC0: // program change
+++        case 0xD0: // channel pressure
+++            return 2;
+++        case 0xF0:
+++            switch (status)
+++            {
+++            case 0xF1: // MTC quarter frame
+++            case 0xF3: // song select
+++                return 2;
+++            case 0xF2: // song position
+++                return 3;
+++            case 0xF0: // sysex start
+++            case 0xF7: // sysex end
+++                return 0;
+++            default:   // F6 tune request, F8-FF real time
+++                return 1;
+++            }
+++        default:   // note off/on, poly pressure, CC, pitch bend
+++            return 3;
+++        }
+++    }
+++
++     int Read() override
++     {
++         memcpy(GetInputBuffer(0), fShmData->audio, sizeof(float) * fEngineControl->fBufferSize);
++@@ -422,9 +452,17 @@
++ 
++         for (uint16_t i = 0; i < fShmData->midiEventCount; ++i)
++         {
++-            if (jack_midi_data_t* const data = cbuf->ReserveEvent(fShmData->midiFrames[i], 4))
+++            // the shm carries each event in a fixed 4-byte slot without its length:
+++            // pass on the real message length, mod-host and plugins expect e.g. 3 bytes for CC and notes
+++            const uint8_t* const msg = fShmData->midiData + (i * 4);
+++            const uint8_t size = midiMessageSize(msg[0]);
+++
+++            if (size == 0)
+++                continue;
+++
+++            if (jack_midi_data_t* const data = cbuf->ReserveEvent(fShmData->midiFrames[i], size))
++             {
++-                memcpy(data, fShmData->midiData + (i * 4), 4);
+++                memcpy(data, msg, size);
++                 continue;
++             }
++             break;
 diff --git a/setup/functions.sh b/setup/functions.sh
 index a1acba8..e141946 100644
 --- a/setup/functions.sh
