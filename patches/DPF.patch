@@ -1,0 +1,103 @@
+diff --git a/distrho/extra/WebViewImpl.cpp b/distrho/extra/WebViewImpl.cpp
+index ce4b7a02..bfee93b3 100644
+--- a/distrho/extra/WebViewImpl.cpp
++++ b/distrho/extra/WebViewImpl.cpp
+@@ -78,6 +78,7 @@
+ # include <pthread.h>
+ # include <unistd.h>
+ # include <sys/mman.h>
++# include <sys/wait.h>
+ # include <X11/Xlib.h>
+ # ifdef DISTRHO_PROPER_CPP11_SUPPORT
+ #  include <functional>
+@@ -118,6 +119,21 @@
+     loaded = true;
+ }
+ 
++// MOD Desktop: a link that asks for a new window (target="_blank", window.open) opens in the default browser
++- (WKWebView*)webView:(WKWebView*)webview
++    createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
++               forNavigationAction:(WKNavigationAction*)navigationAction
++                    windowFeatures:(WKWindowFeatures*)windowFeatures
++{
++    NSURL* const url = [[navigationAction request] URL];
++    NSString* const scheme = url != nil ? [[url scheme] lowercaseString] : nil;
++
++    if (scheme != nil && ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
++        [[NSWorkspace sharedWorkspace] openURL:url];
++
++    return nil;
++}
++
+ - (void)webView:(WKWebView*)webview
+     runJavaScriptAlertPanelWithMessage:(NSString*)message
+                       initiatedByFrame:(WKFrameInfo*)frame
+@@ -888,6 +904,8 @@ struct GtkWidget;
+ struct GtkWindow;
+ struct JSCValue;
+ struct WebKitJavascriptResult;
++struct WebKitNavigationAction;
++struct WebKitURIRequest;
+ struct WebKitSettings;
+ struct WebKitUserContentManager;
+ struct WebKitUserScript;
+@@ -1036,6 +1054,50 @@ static int gtk3_js_cb(WebKitUserContentManager*, WebKitJavascriptResult* const r
+     return 0;
+ }
+ 
++// MOD Desktop: a link that asks for a new window (target="_blank", window.open) opens in the default browser.
++// xdg-open runs without the host's library paths (e.g. Ardour's bundled glib breaks it and the browser).
++static GtkWidget* gtk3_create_cb(WebKitWebView*, WebKitNavigationAction* const action, void*)
++{
++    typedef WebKitURIRequest* (*webkit_navigation_action_get_request_t)(WebKitNavigationAction*);
++    typedef const char* (*webkit_uri_request_get_uri_t)(WebKitURIRequest*);
++
++    const webkit_navigation_action_get_request_t webkit_navigation_action_get_request =
++        reinterpret_cast<webkit_navigation_action_get_request_t>(dlsym(nullptr, "webkit_navigation_action_get_request"));
++    const webkit_uri_request_get_uri_t webkit_uri_request_get_uri =
++        reinterpret_cast<webkit_uri_request_get_uri_t>(dlsym(nullptr, "webkit_uri_request_get_uri"));
++    DISTRHO_SAFE_ASSERT_RETURN(webkit_navigation_action_get_request != nullptr, nullptr);
++    DISTRHO_SAFE_ASSERT_RETURN(webkit_uri_request_get_uri != nullptr, nullptr);
++
++    WebKitURIRequest* const request = webkit_navigation_action_get_request(action);
++    DISTRHO_SAFE_ASSERT_RETURN(request != nullptr, nullptr);
++
++    const char* const uri = webkit_uri_request_get_uri(request);
++    DISTRHO_SAFE_ASSERT_RETURN(uri != nullptr, nullptr);
++
++    if (std::strncmp(uri, "http://", 7) != 0 && std::strncmp(uri, "https://", 8) != 0)
++        return nullptr;
++
++    // double fork, so no zombie is left behind and nothing waits for the browser
++    const pid_t pid = fork();
++    if (pid == 0)
++    {
++        if (fork() == 0)
++        {
++            unsetenv("LD_LIBRARY_PATH");
++            unsetenv("LD_PRELOAD");
++            execlp("xdg-open", "xdg-open", uri, nullptr);
++        }
++        _exit(0);
++    }
++    else if (pid > 0)
++    {
++        waitpid(pid, nullptr, 0);
++    }
++
++    // no new web view: the link stays out of the plugin window
++    return nullptr;
++}
++
+ static bool gtk3(Display* const display,
+                  const Window winId,
+                  const int x,
+@@ -1206,6 +1268,8 @@ static bool gtk3(Display* const display,
+     const double color[] = {49.0/255, 54.0/255, 59.0/255, 1};
+     webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(webview), color);
+ 
++    g_signal_connect_data(webview, "create", G_CALLBACK(gtk3_create_cb), nullptr, nullptr, 0);
++
+     if (WebKitUserContentManager* const manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview)))
+     {
+         g_signal_connect_data(manager, "script-message-received::external", G_CALLBACK(gtk3_js_cb), shmptr, nullptr, 0);
