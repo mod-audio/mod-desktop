@@ -426,7 +426,7 @@ build-ui/lib/libmod_utils$(SO_EXT): src/mod-ui/utils/libmod_utils$(SO_EXT) build
 
 # ---------------------------------------------------------------------------------------------------------------------
 
-build/mod-desktop.app/Contents/Info.plist: utils/macos/app.plist.in
+build/mod-desktop.app/Contents/Info.plist: utils/macos/app.plist.in VERSION
 	@mkdir -p build/mod-desktop.app/Contents
 	sed -e "s/@version@/$(VERSION)/" $< > $@
 
@@ -703,7 +703,7 @@ build-midi-merger/Makefile: $(BOOTSTRAP_FILES)
 src/mod-desktop-asio/mod-desktop-asio.dll: src/mod-desktop-asio/*.c
 	./utils/run.sh $(PAWPAW_TARGET) $(MAKE) -C src/mod-desktop-asio
 
-src/systray/mod-desktop$(APP_EXT): src/systray/main.cpp src/systray/mod-desktop.hpp src/systray/mod-desktop.qrc src/systray/mod-desktop.ui src/systray/utils.cpp src/systray/utils.hpp src/systray/widgets.hpp
+src/systray/mod-desktop$(APP_EXT): src/systray/main.cpp src/systray/mod-desktop.hpp src/systray/mod-desktop.qrc src/systray/mod-desktop.ui src/systray/utils.cpp src/systray/utils.hpp src/systray/widgets.hpp VERSION
 	./utils/run.sh $(PAWPAW_TARGET) $(MAKE) -C src/systray
 
 # ---------------------------------------------------------------------------------------------------------------------
