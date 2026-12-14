@@ -101,3 +101,27 @@ index ce4b7a02..bfee93b3 100644
      if (WebKitUserContentManager* const manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(webview)))
      {
          g_signal_connect_data(manager, "script-message-received::external", G_CALLBACK(gtk3_js_cb), shmptr, nullptr, 0);
+diff --git a/distrho/extra/WebViewWin32.hpp b/distrho/extra/WebViewWin32.hpp
+index bd6d3e1..6100f23 100644
+--- a/distrho/extra/WebViewWin32.hpp
++++ b/distrho/extra/WebViewWin32.hpp
+@@ -65,7 +65,9 @@ WebView* webview_choc_create(const char* const url, const WEB_VIEW_NAMESPACE::We
+     WebView::Options wopts;
+     wopts.enableDebugMode = true;
+     wopts.transparentBackground = true;
+-    wopts.webviewIsReady = [url, opts](WebView& webview){
++    // copy the url: webviewIsReady runs asynchronously, after the caller's url buffer is gone
++    const std::string urlCopy(url);
++    wopts.webviewIsReady = [urlCopy, opts](WebView& webview){
+         if (const WEB_VIEW_NAMESPACE::WebViewMessageCallback callback = opts.callback)
+         {
+             webview.addInitScript("function postMessage(m){window.chrome.webview.postMessage(m);}");
+@@ -81,7 +83,7 @@ WebView* webview_choc_create(const char* const url, const WEB_VIEW_NAMESPACE::We
+         if (opts.initialJS != nullptr)
+             webview.addInitScript(opts.initialJS);
+ 
+-        webview.navigate(url);
++        webview.navigate(urlCopy);
+     };
+ 
+     std::unique_ptr<WebView> webview = std::make_unique<WebView>(wopts);
